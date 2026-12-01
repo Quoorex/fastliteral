@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-01
+
+### Added
+
+- `fastliteral-core` crate: single-pass lexer and iterative heap-stack parser decoupled from Python via a monomorphized `Builder` trait, plus `RustBuilder` for standalone tests, Criterion benchmarks, and `cargo-fuzz`.
+- `fastliteral.literal_eval(node_or_string, /)` PyO3 extension constructing Python objects directly via `pyo3::ffi`, with `ast.literal_eval` passthrough for `ast.AST` nodes and non-`str` inputs.
+- Compatibility with CPython 3.11–3.15 literal semantics: numeric prefixes and underscore checks, `sys.get_int_max_str_digits()` enforcement, `\N{...}` Unicode name lookups, lone surrogates, `SyntaxWarning`/`DeprecationWarning` emission, `IndentationError`/`SyntaxError` positions, two-phase `SyntaxError`-before-`ValueError` precedence, and CPython's 200-level nesting limit.
+- Free-threading support (`gil_used = false`), `.pyi` type stubs, and `py.typed` marker.
+- Differential/mutation Hypothesis test suite and `pyperf` benchmark suite.
