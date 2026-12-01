@@ -1,0 +1,32 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+*.egg-info/
+.Python
+.venv/
+.venv-*/
+.pytest_cache/
+.hypothesis/
+.ruff_cache/
+
+# Build, packaging & docs
+/dist/
+/build/
+/site/
+*.whl
+*.tar.gz
+
+# Fuzzing artifacts
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/
+
+# Benchmark temporary outputs
+bench/*.json

@@ -1,0 +1,24 @@
+[package]
+name = "fastliteral-core"
+description = "Pure-Rust single-pass parser for Python literal expressions with zero PyO3 dependency"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+
+[features]
+default = ["unicode-names"]
+unicode-names = ["dep:unicode_names2"]
+
+[dependencies]
+unicode_names2 = { version = "4.0", optional = true }
+
+[dev-dependencies]
+criterion = { version = "0.8", features = ["html_reports"] }
+
+[[bench]]
+name = "parse_bench"
+harness = false

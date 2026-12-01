@@ -1,0 +1,40 @@
+[workspace]
+members = [".", "crates/fastliteral-core"]
+exclude = ["fuzz"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Quoorex/fastliteral"
+authors = ["Julius Benjamin Zahn"]
+
+[package]
+name = "fastliteral"
+description = "PyO3 bindings for fastliteral, a fast drop-in replacement for ast.literal_eval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "_fastliteral"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+fastliteral-core = { path = "crates/fastliteral-core", default-features = false }
+pyo3 = { version = "0.28" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+strip = true
