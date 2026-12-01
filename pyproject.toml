@@ -1,0 +1,76 @@
+[build-system]
+requires = ["maturin>=1.12,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "fastliteral"
+version = "0.1.0"
+description = "Fast, drop-in replacement for Python's ast.literal_eval, written in Rust."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+authors = [{ name = "Julius Benjamin Zahn" }]
+keywords = ["ast", "literal_eval", "parser", "rust", "pyo3", "performance"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: Free Threading :: 2 - Beta",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/Quoorex/fastliteral"
+Documentation = "https://github.com/Quoorex/fastliteral#readme"
+Repository = "https://github.com/Quoorex/fastliteral"
+Issues = "https://github.com/Quoorex/fastliteral/issues"
+Changelog = "https://github.com/Quoorex/fastliteral/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.100",
+    "pytest>=8.0",
+]
+lint = [
+    "ruff>=0.9",
+    "ty>=0.0.1",
+]
+bench = [
+    "pyperf>=2.6",
+]
+
+[tool.maturin]
+python-source = "python"
+module-name = "fastliteral._fastliteral"
+features = ["extension-module"]
+include = [
+    { path = "LICENSE-MIT", format = ["sdist", "wheel"] },
+    { path = "LICENSE-APACHE", format = ["sdist", "wheel"] },
+    { path = "CHANGELOG.md", format = "sdist" },
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
