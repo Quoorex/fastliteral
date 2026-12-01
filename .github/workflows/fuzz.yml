@@ -29,4 +29,3 @@ jobs:
         env:
           FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '1800' || '60' }}
         run: cargo +nightly fuzz run parse_arbitrary -- -max_total_time=${FUZZ_SECONDS}
-        working-directory: fuzz

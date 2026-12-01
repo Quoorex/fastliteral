@@ -21,8 +21,7 @@ Alternatively, using `uv` and a local Rust toolchain:
 
 ```bash
 uv sync --group dev --group lint --group bench
-uv run maturin develop --release
-uv run pytest -v
+uv run --no-sync pytest -v
 ```
 
 ## Checks
