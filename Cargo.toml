@@ -31,7 +31,7 @@ extension-module = ["pyo3/extension-module"]
 
 [dependencies]
 fastliteral-core = { path = "crates/fastliteral-core", default-features = false }
-pyo3 = { version = "0.28" }
+pyo3 = { version = "0.30" }
 
 [profile.release]
 lto = "fat"

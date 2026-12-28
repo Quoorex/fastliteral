@@ -28,7 +28,7 @@ Or with `uv`:
 uv add fastliteral
 ```
 
-Requires Python 3.11+ (tested on CPython 3.11–3.14, including free-threaded 3.14t).
+Requires Python 3.11+ (tested on CPython 3.11–3.15, including free-threaded 3.14t and 3.15t).
 
 ## Usage
 
@@ -62,7 +62,7 @@ Measured with [`pyperf`](https://pyperf.readthedocs.io/) (`python -m bench.run -
 | Escape warnings | `SyntaxWarning` on Python 3.12+ (`DeprecationWarning` on 3.11), including promotion under `-Werror` | Guaranteed |
 | Error text and position | `SyntaxError.msg`, `lineno`, and `offset` | Best effort |
 
-`fastliteral` follows CPython's `Lib/ast.py` semantics, including `sys.get_int_max_str_digits()`, `\N{...}` Unicode names, implicit string concatenation, comments, line continuations, CPython's 200-level nesting guard, and CPython 3.11–3.14 differences. Parity is verified via differential and mutation fuzzing in [`tests/`](tests/).
+`fastliteral` follows CPython's `Lib/ast.py` semantics, including `sys.get_int_max_str_digits()`, `\N{...}` Unicode names, implicit string concatenation, comments, line continuations, CPython's 200-level nesting guard, and CPython 3.11–3.15 differences. Parity is verified via differential and mutation fuzzing in [`tests/`](tests/).
 
 Like `ast.literal_eval`, `fastliteral` does not execute arbitrary code and enforces CPython's 200-level nesting cap, but small inputs can still allocate large containers. Enforce your own input size limit when parsing untrusted data.
 

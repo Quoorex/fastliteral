@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Prebuilt wheels for Python 3.15 and free-threaded 3.15t.
+
+### Changed
+
+- Upgraded PyO3 to 0.30, which officially supports Python 3.15.
+
 ### Fixed
 
 - `\N{...}` with a Unicode named sequence (e.g. `KEYCAP NUMBER SIGN`) raises `SyntaxError` instead of returning only its first character.
