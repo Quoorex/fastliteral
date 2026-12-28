@@ -108,7 +108,7 @@ fn decode_str_pieces<B: Builder>(
         let mut warned = false;
         let mut i = 0usize;
         while i < bytes.len() {
-            let run_end = find_byte(bytes, i, [b'\\', b'\r'], false);
+            let run_end = find_byte(bytes, i, *b"\\\r", false);
             if run_end > i {
                 out.push_str(&slice[i..run_end]);
                 i = run_end;
@@ -308,7 +308,7 @@ fn decode_bytes_pieces<B: Builder>(
         let mut warned = false;
         let mut i = 0usize;
         while i < bytes.len() {
-            let run_end = find_byte(bytes, i, [b'\\', b'\r'], false);
+            let run_end = find_byte(bytes, i, *b"\\\r", false);
             if run_end > i {
                 out.extend_from_slice(&bytes[i..run_end]);
                 i = run_end;
