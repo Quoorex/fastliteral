@@ -7,6 +7,9 @@ edition = "2021"
 [package.metadata]
 cargo-fuzz = true
 
+# Keeps this crate out of the root workspace, since it needs nightly Rust.
+[workspace]
+
 [dependencies]
 libfuzzer-sys = "0.4"
 fastliteral-core = { path = "../crates/fastliteral-core" }
