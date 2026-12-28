@@ -10,6 +10,7 @@ mod lexer;
 mod number;
 mod parser;
 mod rust_builder;
+mod scan;
 mod string;
 
 use std::convert::Infallible;

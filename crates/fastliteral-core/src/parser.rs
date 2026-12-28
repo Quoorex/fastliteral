@@ -862,6 +862,12 @@ impl<'a, B: Builder> Parser<'a, B> {
     ) -> Result<ParsedExpr<B::Value>, ParseError<B::Error>> {
         self.advance()?;
 
+        // Only a dict key can be followed by a colon.
+        if self.cur.kind == TokenKind::Colon && !first_piece.is_bytes && !first_piece.needs_decode {
+            let key = &self.input[first_piece.content_start..first_piece.content_end];
+            return Ok(ParsedExpr::other(self.build(|b| b.key_str(key))));
+        }
+
         // Avoid the `Vec` for the common case of a single literal.
         if !matches!(self.cur.kind, TokenKind::String(_) | TokenKind::FString) {
             return self.build_string(&[first_piece]);

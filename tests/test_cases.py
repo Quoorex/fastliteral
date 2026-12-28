@@ -321,7 +321,7 @@ def test_escape_warnings_match_cpython() -> None:
                 fastliteral.literal_eval(src)
 
     # Valid escapes must emit no warnings.
-    for clean_src in [r"'\377'", r"r'\d'", r"b'\xff'", r"'\N{EM DASH}'"]:
+    for clean_src in [r"'\377'", r"r'\d'", r"b'\xff'", r"'\N{EM DASH}'", r"'\é'"]:
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
             assert strict_equal(fastliteral.literal_eval(clean_src), ast.literal_eval(clean_src))
@@ -353,6 +353,28 @@ def test_escape_warning_count_and_location(src: str) -> None:
         seen.append([(w.category, w.filename, w.lineno) for w in caught])
     assert seen[0]
     assert seen[1] == seen[0]
+
+
+@pytest.mark.parametrize("prefix", ["", "b", "r", "rb"])
+@pytest.mark.parametrize("quote", ["'", '"""'])
+@pytest.mark.parametrize("special", ["\\n", "\\\\", "\\\n", "\\\r\n", "\r\n", "\r", "\n", '"', "é"])
+def test_special_bytes_at_every_block_offset(prefix: str, quote: str, special: str) -> None:
+    # Strings are scanned in 16-byte blocks, so cover every position within and across them.
+    for before in range(34):
+        for after in (0, 1, 15, 16, 17):
+            src = f"{prefix}{quote}{'a' * before}{special}{'b' * after}{quote}"
+            expected, exp_exc, got, got_exc = _eval_both(src)
+            assert type(got_exc) is type(exp_exc), src
+            assert strict_equal(got, expected), src
+
+
+def test_repeated_dict_keys() -> None:
+    # Far more distinct keys than cache slots, so that colliding keys replace each other.
+    keys = [f"k{i}" for i in range(2000)] + ["", "é", "x" * 64, "x" * 65, "a\n", "\0"]
+    data = [dict.fromkeys(keys, i) for i in range(3)] + [{"id": i, "k1": "k2"} for i in range(4)]
+    result = fastliteral.literal_eval(repr(data))
+    assert strict_equal(result, data)
+    assert next(iter(result[-1])) is next(iter(result[-2]))
 
 
 def test_syntax_error_positions() -> None:

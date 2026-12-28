@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 use crate::error::ParseError;
+use crate::scan::find_byte;
 use crate::string::StringPiece;
 
 /// Maximum nesting depth for `(`, `[`, and `{` matching CPython (`PAR_MAXDEPTH = 200`).
@@ -57,8 +58,8 @@ pub(crate) struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     pub(crate) fn new<E>(input: &'a str) -> Result<Self, ParseError<E>> {
-        // Check for NUL bytes up front (allows Rust's byte-slice search auto-vectorization).
-        if let Some(pos) = input.as_bytes().iter().position(|&b| b == 0) {
+        let pos = find_byte(input.as_bytes(), 0, [0], false);
+        if pos < input.len() {
             return Err(ParseError::Syntax {
                 offset: pos,
                 message: Cow::Borrowed("source code string cannot contain null bytes"),
@@ -588,147 +589,67 @@ impl<'a> Lexer<'a> {
         let mut has_backslash = false;
         let mut has_cr = false;
 
-        if is_triple {
-            loop {
-                if self.pos >= self.bytes.len() {
+        loop {
+            self.pos = find_byte(self.bytes, self.pos, [quote, b'\\', b'\n', b'\r'], is_bytes);
+            let b = match self.bytes.get(self.pos) {
+                Some(b'\n' | b'\r') | None if !is_triple => {
+                    return Err(ParseError::Syntax {
+                        offset: token_offset,
+                        message: Cow::Borrowed("unterminated string literal"),
+                    });
+                }
+                None => {
                     return Err(ParseError::Syntax {
                         offset: token_offset,
                         message: Cow::Borrowed("unterminated triple-quoted string literal"),
                     });
                 }
-                let b = self.bytes[self.pos];
-                if b == quote
-                    && self.pos + 2 < self.bytes.len()
-                    && self.bytes[self.pos + 1] == quote
-                    && self.bytes[self.pos + 2] == quote
-                {
-                    let content_end = self.pos;
-                    self.pos += 3;
-                    let needs_decode = has_cr || (!is_raw && has_backslash);
-                    return Ok(Token {
-                        kind: TokenKind::String(StringPiece {
-                            is_bytes,
-                            is_raw,
-                            token_offset,
-                            content_start,
-                            content_end,
-                            needs_decode,
-                        }),
-                        offset: token_offset,
-                    });
-                } else if b == b'\\' {
-                    has_backslash = true;
+                Some(&b) => b,
+            };
+
+            if b == quote {
+                if is_triple && !self.bytes[self.pos..].starts_with(&[quote; 3]) {
                     self.pos += 1;
-                    if self.pos >= self.bytes.len() {
-                        return Err(ParseError::Syntax {
-                            offset: token_offset,
-                            message: Cow::Borrowed("unterminated triple-quoted string literal"),
-                        });
-                    }
-                    let next = self.bytes[self.pos];
-                    if next == b'\r' {
-                        has_cr = true;
-                        self.pos += 1;
-                        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'\n' {
-                            self.pos += 1;
-                        }
-                    } else if next >= 0x80 {
-                        if is_bytes {
-                            return Err(ParseError::Syntax {
-                                offset: self.pos,
-                                message: Cow::Borrowed(
-                                    "bytes can only contain ASCII literal characters",
-                                ),
-                            });
-                        }
-                        let ch_len = self.input[self.pos..].chars().next().unwrap().len_utf8();
-                        self.pos += ch_len;
-                    } else {
-                        self.pos += 1;
-                    }
-                } else {
-                    if b == b'\r' {
-                        has_cr = true;
-                    } else if is_bytes && b >= 0x80 {
-                        return Err(ParseError::Syntax {
-                            offset: self.pos,
-                            message: Cow::Borrowed(
-                                "bytes can only contain ASCII literal characters",
-                            ),
-                        });
-                    }
-                    self.pos += 1;
+                    continue;
                 }
+                let content_end = self.pos;
+                self.pos += delim_len;
+                return Ok(Token {
+                    kind: TokenKind::String(StringPiece {
+                        is_bytes,
+                        is_raw,
+                        token_offset,
+                        content_start,
+                        content_end,
+                        needs_decode: has_cr || (!is_raw && has_backslash),
+                    }),
+                    offset: token_offset,
+                });
             }
-        } else {
-            loop {
-                if self.pos >= self.bytes.len() {
-                    return Err(ParseError::Syntax {
-                        offset: token_offset,
-                        message: Cow::Borrowed("unterminated string literal"),
-                    });
-                }
-                let b = self.bytes[self.pos];
-                if b == quote {
-                    let content_end = self.pos;
-                    self.pos += 1;
-                    let needs_decode = has_cr || (!is_raw && has_backslash);
-                    return Ok(Token {
-                        kind: TokenKind::String(StringPiece {
-                            is_bytes,
-                            is_raw,
-                            token_offset,
-                            content_start,
-                            content_end,
-                            needs_decode,
-                        }),
-                        offset: token_offset,
-                    });
-                } else if b == b'\n' || b == b'\r' {
-                    return Err(ParseError::Syntax {
-                        offset: token_offset,
-                        message: Cow::Borrowed("unterminated string literal"),
-                    });
-                } else if b == b'\\' {
-                    has_backslash = true;
-                    self.pos += 1;
-                    if self.pos >= self.bytes.len() {
-                        return Err(ParseError::Syntax {
-                            offset: token_offset,
-                            message: Cow::Borrowed("unterminated string literal"),
-                        });
-                    }
-                    let next = self.bytes[self.pos];
-                    if next == b'\r' {
+            if !b.is_ascii() {
+                return Err(ParseError::Syntax {
+                    offset: self.pos,
+                    message: Cow::Borrowed("bytes can only contain ASCII literal characters"),
+                });
+            }
+
+            self.pos += 1;
+            if b == b'\r' {
+                has_cr = true;
+            } else if b == b'\\' {
+                has_backslash = true;
+                // Skip the escaped byte so that it cannot end the literal. A non-ASCII one never
+                // could, and is left for the next iteration to reject in bytes literals.
+                match self.bytes.get(self.pos) {
+                    Some(b'\r') => {
                         has_cr = true;
                         self.pos += 1;
-                        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'\n' {
+                        if self.bytes.get(self.pos) == Some(&b'\n') {
                             self.pos += 1;
                         }
-                    } else if next >= 0x80 {
-                        if is_bytes {
-                            return Err(ParseError::Syntax {
-                                offset: self.pos,
-                                message: Cow::Borrowed(
-                                    "bytes can only contain ASCII literal characters",
-                                ),
-                            });
-                        }
-                        let ch_len = self.input[self.pos..].chars().next().unwrap().len_utf8();
-                        self.pos += ch_len;
-                    } else {
-                        self.pos += 1;
                     }
-                } else {
-                    if is_bytes && b >= 0x80 {
-                        return Err(ParseError::Syntax {
-                            offset: self.pos,
-                            message: Cow::Borrowed(
-                                "bytes can only contain ASCII literal characters",
-                            ),
-                        });
-                    }
-                    self.pos += 1;
+                    Some(next) if next.is_ascii() => self.pos += 1,
+                    _ => {}
                 }
             }
         }

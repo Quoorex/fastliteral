@@ -54,6 +54,10 @@ pub trait Builder {
     ) -> Result<Self::Value, Self::Error>;
 
     fn str(&mut self, s: &str) -> Result<Self::Value, Self::Error>;
+    /// Builds a string that is used as a dict key, which implementations may deduplicate.
+    fn key_str(&mut self, s: &str) -> Result<Self::Value, Self::Error> {
+        self.str(s)
+    }
     /// Builds a Python string from raw Unicode scalar/surrogate code points (cold path).
     fn str_codepoints(&mut self, codepoints: &[u32]) -> Result<Self::Value, Self::Error>;
     fn bytes(&mut self, b: &[u8]) -> Result<Self::Value, Self::Error>;

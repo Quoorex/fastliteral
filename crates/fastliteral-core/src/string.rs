@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use crate::builder::{Builder, WarningKind};
 use crate::error::ParseError;
+use crate::scan::find_byte;
 
 /// Metadata for a single lexed string or bytes token before escape decoding or concatenation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,19 +108,18 @@ fn decode_str_pieces<B: Builder>(
         let mut warned = false;
         let mut i = 0usize;
         while i < bytes.len() {
-            let b = bytes[i];
-            if b == b'\r' {
+            let run_end = find_byte(bytes, i, [b'\\', b'\r'], false);
+            if run_end > i {
+                out.push_str(&slice[i..run_end]);
+                i = run_end;
+                continue;
+            }
+            if bytes[i] == b'\r' {
                 out.push_char('\n');
                 i += 1;
                 if i < bytes.len() && bytes[i] == b'\n' {
                     i += 1;
                 }
-                continue;
-            }
-            if b != b'\\' {
-                let ch = slice[i..].chars().next().unwrap();
-                out.push_char(ch);
-                i += ch.len_utf8();
                 continue;
             }
 
@@ -253,7 +253,8 @@ fn decode_str_pieces<B: Builder>(
                 }
                 _ => {
                     let ch = slice[i..].chars().next().unwrap();
-                    if !warned {
+                    // CPython does not warn about a backslash before a non-ASCII character.
+                    if ch.is_ascii() && !warned {
                         warned = true;
                         builder.warn(WarningKind::InvalidEscape(ch), esc_offset);
                     }
@@ -307,18 +308,18 @@ fn decode_bytes_pieces<B: Builder>(
         let mut warned = false;
         let mut i = 0usize;
         while i < bytes.len() {
-            let b = bytes[i];
-            if b == b'\r' {
+            let run_end = find_byte(bytes, i, [b'\\', b'\r'], false);
+            if run_end > i {
+                out.extend_from_slice(&bytes[i..run_end]);
+                i = run_end;
+                continue;
+            }
+            if bytes[i] == b'\r' {
                 out.push(b'\n');
                 i += 1;
                 if i < bytes.len() && bytes[i] == b'\n' {
                     i += 1;
                 }
-                continue;
-            }
-            if b != b'\\' {
-                out.push(b);
-                i += 1;
                 continue;
             }
 

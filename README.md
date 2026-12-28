@@ -14,7 +14,7 @@
 
 </div>
 
-`fastliteral` is a drop-in replacement for Python's `ast.literal_eval`, written in Rust. It parses Python literals and builds Python objects in a single pass, making it 6.6x to 21.7x faster on Python literal data that cannot use JSON (tuples, sets, `bytes`, large integers, complex numbers, `repr()` dumps).
+`fastliteral` is a drop-in replacement for Python's `ast.literal_eval`, written in Rust. It parses Python literals and builds Python objects in a single pass, making it 9.5x to 22.8x faster on Python literal data that cannot use JSON (tuples, sets, `bytes`, large integers, complex numbers, `repr()` dumps).
 
 ## Install
 
@@ -43,15 +43,15 @@ data = literal_eval("{'layers': (None, 512), 'tags': {'fp16', 'encoder'}, 'blob'
 
 ## Benchmarks
 
-Measured with [`pyperf`](https://pyperf.readthedocs.io/) (`python -m bench.run --fast`) and `tracemalloc` on Python 3.13.18, Linux 7.3.5 (`x86_64`), AMD Ryzen 7 7840HS:
+Measured with [`pyperf`](https://pyperf.readthedocs.io/) (`python -m bench.run --fast`) and `tracemalloc` on Python 3.13.18, Linux 7.3.10 (`x86_64`), AMD Ryzen 7 7840HS:
 
 | Dataset | Payload | `ast.literal_eval` | `fastliteral` | Speedup | `eval` | `json.loads` | `pickle.loads` | PyMem Peak (`ast` -> `fastliteral`) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| [`small`](bench/datasets.py) | 8.7 KiB | 3.327 ms | **154.3 us** | **21.6x** | 3.123 ms | n/a | n/a | 249.2 KiB -> **0.3 KiB** |
-| [`nested`](bench/datasets.py) | 37.6 KiB | 9.423 ms | **492.2 us** | **19.1x** | 7.027 ms | 302.8 us | 128.6 us | 5.97 MiB -> **263.3 KiB** |
-| [`strings`](bench/datasets.py) | 19.7 KiB | 515.2 us | **77.8 us** | **6.6x** | 911.4 us | n/a | n/a | 487.2 KiB -> **50.4 KiB** |
-| [`numbers`](bench/datasets.py) | 9.3 KiB | 3.026 ms | **148.9 us** | **20.3x** | 1.957 ms | n/a | n/a | 915.0 KiB -> **20.2 KiB** |
-| [`real`](bench/datasets.py) | 30.3 KiB | 13.897 ms | **640.5 us** | **21.7x** | 9.158 ms | n/a | 79.3 us | 3.52 MiB -> **167.7 KiB** |
+| [`small`](bench/datasets.py) | 8.7 KiB | 2.809 ms | **126.1 us** | **22.3x** | 2.937 ms | n/a | n/a | 249.0 KiB -> **0.3 KiB** |
+| [`nested`](bench/datasets.py) | 37.6 KiB | 8.954 ms | **392.3 us** | **22.8x** | 6.274 ms | 276.1 us | 124.4 us | 5.97 MiB -> **183.9 KiB** |
+| [`strings`](bench/datasets.py) | 19.7 KiB | 480.3 us | **50.3 us** | **9.5x** | 386.7 us | n/a | n/a | 487.2 KiB -> **50.4 KiB** |
+| [`numbers`](bench/datasets.py) | 9.3 KiB | 1.213 ms | **67.2 us** | **18.0x** | 851.1 us | n/a | n/a | 915.0 KiB -> **20.2 KiB** |
+| [`real`](bench/datasets.py) | 30.3 KiB | 4.264 ms | **262.1 us** | **16.3x** | 3.829 ms | n/a | 74.2 us | 3.52 MiB -> **121.9 KiB** |
 
 ## Compatibility
 

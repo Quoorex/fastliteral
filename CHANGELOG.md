@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Upgraded PyO3 to 0.30, which officially supports Python 3.15.
+- Long strings and strings with escapes parse faster.
+- Dicts with the same ASCII string keys share the key objects, which reduces parse time and memory use.
 
 ### Fixed
 
@@ -21,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A line continuation at the end of input raises `SyntaxError`.
 - Form feeds and line continuations in leading whitespace are treated like CPython when checking indentation.
 - Invalid escape sequences warn once per string literal, are no longer reported twice when parsing falls back to `ast.literal_eval`, and are attributed to `<unknown>` and the source line instead of the caller.
+- A backslash before a non-ASCII character no longer warns, or fails when warnings are errors.
 
 ## [0.1.1] - 2026-12-01
 

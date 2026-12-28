@@ -46,12 +46,56 @@ fn fallback_ast_literal_eval<'py>(
     get_ast_literal_eval(py)?.call1((node_or_string,))
 }
 
+/// Direct-mapped cache of dict key strings, so that records sharing the same keys share the
+/// key objects and their cached hashes. A colliding key replaces the previous one.
+struct KeyCache<'py> {
+    /// Full hash and string of each cached key.
+    slots: Vec<Option<(u64, Bound<'py, PyString>)>>,
+}
+
+impl<'py> KeyCache<'py> {
+    const SLOTS: usize = 256;
+    const MAX_KEY_LEN: usize = 64;
+
+    #[inline]
+    fn hash(key: &[u8]) -> u64 {
+        const MULTIPLIER: u64 = 0x517c_c1b7_2722_0a95;
+        let mut hash = key.len() as u64;
+        for chunk in key.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            hash = (hash.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(MULTIPLIER);
+        }
+        hash
+    }
+
+    fn get_or_create(&mut self, py: Python<'py>, key: &str) -> PyResult<Bound<'py, PyString>> {
+        if self.slots.is_empty() {
+            self.slots.resize(Self::SLOTS, None);
+        }
+        let hash = Self::hash(key.as_bytes());
+        // The high bits are the best mixed ones.
+        let slot = &mut self.slots[(hash >> (u64::BITS - Self::SLOTS.ilog2())) as usize];
+        if let Some((cached_hash, cached)) = slot {
+            if *cached_hash == hash && cached.to_str()? == key {
+                return Ok(cached.clone());
+            }
+        }
+        let created = PyString::from_bytes(py, key.as_bytes())?;
+        *slot = Some((hash, created.clone()));
+        Ok(created)
+    }
+}
+
 struct PyBuilder<'a, 'py> {
     py: Python<'py>,
     input: &'a str,
     int_max_str_digits_cache: Option<usize>,
     /// Escape warnings held back until parsing ends, in increasing offset order.
     warnings: Vec<(WarningKind, usize)>,
+    keys: KeyCache<'py>,
+    /// Keys can only repeat across dicts, so the cache is unused until a second one starts.
+    dicts_started: usize,
 }
 
 impl<'a, 'py> PyBuilder<'a, 'py> {
@@ -62,6 +106,8 @@ impl<'a, 'py> PyBuilder<'a, 'py> {
             input,
             int_max_str_digits_cache: None,
             warnings: Vec::new(),
+            keys: KeyCache { slots: Vec::new() },
+            dicts_started: 0,
         }
     }
 
@@ -279,6 +325,15 @@ impl<'a, 'py> Builder for PyBuilder<'a, 'py> {
         }
     }
 
+    #[inline]
+    fn key_str(&mut self, s: &str) -> PyResult<Self::Value> {
+        // Comparing a cached non-ASCII key would make CPython store a UTF-8 copy of it.
+        if self.dicts_started < 2 || s.len() > KeyCache::MAX_KEY_LEN || !s.is_ascii() {
+            return self.str(s);
+        }
+        Ok(self.keys.get_or_create(self.py, s)?.into_any())
+    }
+
     fn str_codepoints(&mut self, codepoints: &[u32]) -> PyResult<Self::Value> {
         unsafe {
             self.own(ffi::PyUnicode_FromKindAndData(
@@ -350,6 +405,7 @@ impl<'a, 'py> Builder for PyBuilder<'a, 'py> {
 
     #[inline]
     fn begin_dict(&mut self) -> PyResult<Self::DictBuilder> {
+        self.dicts_started += 1;
         unsafe { self.own(ffi::PyDict_New()) }
     }
 
