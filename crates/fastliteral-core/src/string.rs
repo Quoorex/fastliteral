@@ -91,6 +91,7 @@ pub(crate) fn decode_str_pieces<B: Builder>(
         }
 
         let bytes = slice.as_bytes();
+        let mut warned = false;
         let mut i = 0usize;
         while i < bytes.len() {
             let b = bytes[i];
@@ -169,10 +170,9 @@ pub(crate) fn decode_str_pieces<B: Builder>(
                 b'0'..=b'7' => {
                     let (val, consumed) = read_octal(&bytes[i..]);
                     i += consumed;
-                    if val > 0o377 {
-                        builder
-                            .warn(WarningKind::InvalidOctalEscape(val), esc_offset)
-                            .map_err(ParseError::Builder)?;
+                    if val > 0o377 && !warned {
+                        warned = true;
+                        builder.warn(WarningKind::InvalidOctalEscape(val), esc_offset);
                     }
                     out.push_codepoint(u32::from(val));
                 }
@@ -240,9 +240,10 @@ pub(crate) fn decode_str_pieces<B: Builder>(
                 }
                 _ => {
                     let ch = slice[i..].chars().next().unwrap();
-                    builder
-                        .warn(WarningKind::InvalidEscape(ch), esc_offset)
-                        .map_err(ParseError::Builder)?;
+                    if !warned {
+                        warned = true;
+                        builder.warn(WarningKind::InvalidEscape(ch), esc_offset);
+                    }
                     out.push_char('\\');
                     out.push_char(ch);
                     i += ch.len_utf8();
@@ -290,6 +291,7 @@ pub(crate) fn decode_bytes_pieces<B: Builder>(
             continue;
         }
 
+        let mut warned = false;
         let mut i = 0usize;
         while i < bytes.len() {
             let b = bytes[i];
@@ -367,10 +369,9 @@ pub(crate) fn decode_bytes_pieces<B: Builder>(
                 b'0'..=b'7' => {
                     let (val, consumed) = read_octal(&bytes[i..]);
                     i += consumed;
-                    if val > 0o377 {
-                        builder
-                            .warn(WarningKind::InvalidOctalEscape(val), esc_offset)
-                            .map_err(ParseError::Builder)?;
+                    if val > 0o377 && !warned {
+                        warned = true;
+                        builder.warn(WarningKind::InvalidOctalEscape(val), esc_offset);
                     }
                     out.push((val & 0xff) as u8);
                 }
@@ -383,9 +384,10 @@ pub(crate) fn decode_bytes_pieces<B: Builder>(
                 other => {
                     // In bytes literals, \u, \U, \N, and unknown escapes keep `\` + char
                     // and emit an invalid escape warning.
-                    builder
-                        .warn(WarningKind::InvalidEscape(char::from(other)), esc_offset)
-                        .map_err(ParseError::Builder)?;
+                    if !warned {
+                        warned = true;
+                        builder.warn(WarningKind::InvalidEscape(char::from(other)), esc_offset);
+                    }
                     out.push(b'\\');
                     out.push(other);
                     i += 1;

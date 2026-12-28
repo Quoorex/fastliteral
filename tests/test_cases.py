@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import sys
 import warnings
 from typing import Any
@@ -117,6 +118,30 @@ EDGE_CASE_VECTORS = [
     "9223372036854775807",
     "18446744073709551615",
     "-18446744073709551615",
+    # Named sequences resolve via `unicodedata.lookup` but are not valid in `\N{...}`.
+    r"'\N{KEYCAP NUMBER SIGN}'",
+    r"'\N{LATIN SMALL LETTER R WITH TILDE}'",
+    # Line continuation followed by end of input.
+    "1\\\n",
+    "1 \\\r\n",
+    "\\\n",
+    "[1]\\\n",
+    "x\\\n",
+    "\n \\\n",
+    "1 \\\n ",
+    # Form feed resets the indentation column.
+    "\x0c 1",
+    "\x0c\t1",
+    " \x0c1",
+    "\n \x0c1",
+    "\n \x0c 1",
+    "\x0c x",
+    # Indentation split by a line continuation.
+    "\n  \\\n1",
+    "\n\\\n 1",
+    "\n\\\n \x0c1",
+    "\n \\\n\x0c1",
+    "2\n  \\\n#c",
 ]
 
 CPYTHON_LITERAL_EVAL_VECTORS = [
@@ -301,6 +326,33 @@ def test_escape_warnings_match_cpython() -> None:
             warnings.simplefilter("always")
             assert strict_equal(fastliteral.literal_eval(clean_src), ast.literal_eval(clean_src))
             assert w == []
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        r"['\d', f'x']",
+        r"'\d' * 2",
+        "'\\d'\n  ",
+        r"'\d\q'",
+        r"'\d\400'",
+        r"b'\400\d'",
+        r"'\d' '\q'",
+        r"['\d', foo]",
+        r"'\d' +",
+        "[1,\n'\\d',\r\n'\\q',\r'\\z']",
+    ],
+)
+def test_escape_warning_count_and_location(src: str) -> None:
+    seen = []
+    for fn in (ast.literal_eval, fastliteral.literal_eval):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with contextlib.suppress(ValueError, SyntaxError):
+                fn(src)
+        seen.append([(w.category, w.filename, w.lineno) for w in caught])
+    assert seen[0]
+    assert seen[1] == seen[0]
 
 
 def test_syntax_error_positions() -> None:

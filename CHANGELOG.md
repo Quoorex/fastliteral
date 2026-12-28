@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `\N{...}` with a Unicode named sequence (e.g. `KEYCAP NUMBER SIGN`) raises `SyntaxError` instead of returning only its first character.
+- A line continuation at the end of input raises `SyntaxError`.
+- Form feeds and line continuations in leading whitespace are treated like CPython when checking indentation.
+- Invalid escape sequences warn once per string literal, are no longer reported twice when parsing falls back to `ast.literal_eval`, and are attributed to `<unknown>` and the source line instead of the caller.
+
 ## [0.1.1] - 2026-12-01
 
 ### Changed

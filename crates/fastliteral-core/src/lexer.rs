@@ -50,10 +50,9 @@ pub(crate) struct Lexer<'a> {
     bytes: &'a [u8],
     pos: usize,
     paren_depth: usize,
-    /// True after emitting a line break at `paren_depth == 0` until a non-blank line begins.
+    /// True at the start of input and after a line break at `paren_depth == 0`, until a
+    /// non-blank line begins.
     at_line_start: bool,
-    /// True once a non-newline token has been emitted on the current logical line.
-    emitted_token_on_line: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -78,38 +77,60 @@ impl<'a> Lexer<'a> {
             bytes,
             pos,
             paren_depth: 0,
-            at_line_start: false,
-            emitted_token_on_line: false,
+            at_line_start: true,
         })
     }
 
-    pub(crate) fn next_token<E>(&mut self) -> Result<Token<'a>, ParseError<E>> {
-        let tok = self.next_token_inner()?;
-        if tok.kind == TokenKind::Newline {
-            self.emitted_token_on_line = false;
-        } else if tok.kind != TokenKind::Eof {
-            self.emitted_token_on_line = true;
+    /// Consumes a backslash, the line break after it, and rejects end of input after that.
+    fn skip_line_continuation<E>(&mut self) -> Result<(), ParseError<E>> {
+        let slash_pos = self.pos;
+        self.pos += match &self.bytes[slash_pos + 1..] {
+            [b'\r', b'\n', ..] => 3,
+            [b'\r' | b'\n', ..] => 2,
+            _ => {
+                return Err(ParseError::Syntax {
+                    offset: slash_pos,
+                    message: Cow::Borrowed(
+                        "unexpected character after line continuation character",
+                    ),
+                });
+            }
+        };
+        if self.pos >= self.bytes.len() {
+            return Err(ParseError::Syntax {
+                offset: slash_pos,
+                message: Cow::Borrowed("unexpected EOF while parsing"),
+            });
         }
-        Ok(tok)
+        Ok(())
     }
 
-    fn next_token_inner<E>(&mut self) -> Result<Token<'a>, ParseError<E>> {
+    pub(crate) fn next_token<E>(&mut self) -> Result<Token<'a>, ParseError<E>> {
         loop {
             if self.at_line_start && self.paren_depth == 0 {
                 let indent_start = self.pos;
-                let mut saw_indent_ws = false;
+                // Mirrors CPython's column tracking: form feed resets the column, but
+                // indentation before a line continuation still counts.
+                let mut indented = false;
+                let mut indented_before_continuation = false;
                 while self.pos < self.bytes.len() {
                     match self.bytes[self.pos] {
                         b' ' | b'\t' => {
-                            saw_indent_ws = true;
+                            indented = true;
                             self.pos += 1;
                         }
                         b'\x0c' => {
+                            indented = false;
                             self.pos += 1;
+                        }
+                        b'\\' => {
+                            indented_before_continuation |= indented;
+                            self.skip_line_continuation()?;
                         }
                         _ => break,
                     }
                 }
+                let saw_indent_ws = indented || indented_before_continuation;
                 if self.pos >= self.bytes.len() {
                     if saw_indent_ws {
                         return Err(ParseError::NeedsFallback);
@@ -176,35 +197,9 @@ impl<'a> Lexer<'a> {
                             self.pos += 1;
                         }
                     }
-                    b'\\' => {
-                        let slash_pos = self.pos;
-                        self.pos += 1;
-                        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'\n' {
-                            self.pos += 1;
-                        } else if self.pos < self.bytes.len() && self.bytes[self.pos] == b'\r' {
-                            self.pos += 1;
-                            if self.pos < self.bytes.len() && self.bytes[self.pos] == b'\n' {
-                                self.pos += 1;
-                            }
-                        } else {
-                            return Err(ParseError::Syntax {
-                                offset: slash_pos,
-                                message: Cow::Borrowed(
-                                    "unexpected character after line continuation character",
-                                ),
-                            });
-                        }
-                        if !self.emitted_token_on_line && self.paren_depth == 0 {
-                            self.at_line_start = true;
-                            break;
-                        }
-                    }
+                    b'\\' => self.skip_line_continuation()?,
                     _ => break,
                 }
-            }
-
-            if self.at_line_start && self.paren_depth == 0 {
-                continue;
             }
 
             if self.pos >= self.bytes.len() {

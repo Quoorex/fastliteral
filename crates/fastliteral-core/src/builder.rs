@@ -95,14 +95,10 @@ pub trait Builder {
         }
     }
 
-    /// Emits a warning for deprecated/invalid escape sequences.
-    fn warn(&mut self, _kind: WarningKind, _offset: usize) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    /// Returns `true` if `err` represents a parse/compile-time error (such as a
-    /// promoted `SyntaxWarning`) that must take precedence over deferred `ValueError`s.
-    fn is_syntax_like_error(&self, _err: &Self::Error) -> bool {
-        false
-    }
+    /// Records a warning for the first invalid escape sequence of a string or bytes literal.
+    ///
+    /// Called in increasing `offset` order. Implementations should hold warnings back until
+    /// parsing ends and drop them on [`crate::ParseError::NeedsFallback`], since the fallback
+    /// parser reports its own.
+    fn warn(&mut self, _kind: WarningKind, _offset: usize) {}
 }

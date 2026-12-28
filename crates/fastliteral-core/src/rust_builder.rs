@@ -235,8 +235,7 @@ impl Builder for RustBuilder {
         Ok(self.int_max_str_digits)
     }
 
-    fn warn(&mut self, kind: WarningKind, offset: usize) -> Result<(), Self::Error> {
+    fn warn(&mut self, kind: WarningKind, offset: usize) {
         self.warnings.push((kind, offset));
-        Ok(())
     }
 }

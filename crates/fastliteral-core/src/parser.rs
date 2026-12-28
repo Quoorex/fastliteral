@@ -180,11 +180,8 @@ impl<B: Builder> Builder for DiscardBuilder<'_, B> {
     fn lookup_unicode_name(&mut self, name: &str) -> Result<Option<char>, Self::Error> {
         self.0.lookup_unicode_name(name)
     }
-    fn warn(&mut self, kind: WarningKind, offset: usize) -> Result<(), Self::Error> {
-        self.0.warn(kind, offset)
-    }
-    fn is_syntax_like_error(&self, err: &Self::Error) -> bool {
-        self.0.is_syntax_like_error(err)
+    fn warn(&mut self, kind: WarningKind, offset: usize) {
+        self.0.warn(kind, offset);
     }
 }
 
@@ -1321,9 +1318,6 @@ impl<'a, B: Builder> Parser<'a, B> {
                 };
                 match res {
                     Ok(()) => {}
-                    Err(ParseError::Builder(e)) if self.builder.is_syntax_like_error(&e) => {
-                        return Err(ParseError::Builder(e));
-                    }
                     Err(ParseError::Builder(e)) => self.record_builder(e),
                     Err(e) => return Err(e),
                 }
@@ -1342,9 +1336,6 @@ impl<'a, B: Builder> Parser<'a, B> {
                     value: Some(val),
                     kind: ExprKind::Other,
                 }),
-                Err(ParseError::Builder(e)) if self.builder.is_syntax_like_error(&e) => {
-                    Err(ParseError::Builder(e))
-                }
                 Err(ParseError::Builder(e)) => {
                     self.record_builder(e);
                     Ok(ParsedExpr {
@@ -1382,9 +1373,6 @@ impl<'a, B: Builder> Parser<'a, B> {
             };
             match res {
                 Ok(()) => {}
-                Err(ParseError::Builder(e)) if self.builder.is_syntax_like_error(&e) => {
-                    return Err(ParseError::Builder(e));
-                }
                 Err(ParseError::Builder(e)) => self.record_builder(e),
                 Err(e) => return Err(e),
             }
@@ -1404,9 +1392,6 @@ impl<'a, B: Builder> Parser<'a, B> {
                 value: Some(val),
                 kind: ExprKind::Other,
             }),
-            Err(ParseError::Builder(e)) if self.builder.is_syntax_like_error(&e) => {
-                Err(ParseError::Builder(e))
-            }
             Err(ParseError::Builder(e)) => {
                 self.record_builder(e);
                 Ok(ParsedExpr {

@@ -50,6 +50,8 @@ struct PyBuilder<'a, 'py> {
     py: Python<'py>,
     input: &'a str,
     int_max_str_digits_cache: Option<usize>,
+    /// Escape warnings held back until parsing ends, in increasing offset order.
+    warnings: Vec<(WarningKind, usize)>,
 }
 
 impl<'a, 'py> PyBuilder<'a, 'py> {
@@ -59,7 +61,64 @@ impl<'a, 'py> PyBuilder<'a, 'py> {
             py,
             input,
             int_max_str_digits_cache: None,
+            warnings: Vec::new(),
         }
+    }
+
+    /// Issues the recorded warnings with CPython's `<unknown>` filename and source line,
+    /// turning a warning promoted to an error into `SyntaxError`.
+    fn emit_warnings(&self) -> PyResult<()> {
+        if self.warnings.is_empty() {
+            return Ok(());
+        }
+        let py = self.py;
+        let category = if py.version_info() >= (3, 12) {
+            unsafe { ffi::PyExc_SyntaxWarning }
+        } else {
+            unsafe { ffi::PyExc_DeprecationWarning }
+        };
+        let bytes = self.input.as_bytes();
+        let mut lineno: c_int = 1;
+        let mut scanned = 0usize;
+        for &(kind, offset) in &self.warnings {
+            for i in scanned..offset {
+                if bytes[i] == b'\r' || (bytes[i] == b'\n' && (i == 0 || bytes[i - 1] != b'\r')) {
+                    lineno += 1;
+                }
+            }
+            scanned = offset;
+
+            let msg = match kind {
+                WarningKind::InvalidEscape(ch) => format!("invalid escape sequence '\\{ch}'"),
+                WarningKind::InvalidOctalEscape(val) => {
+                    format!("invalid octal escape sequence '\\{val:o}'")
+                }
+            };
+            let cmsg = CString::new(msg.as_str())?;
+            let rc = unsafe {
+                ffi::PyErr_WarnExplicit(
+                    category,
+                    cmsg.as_ptr(),
+                    c"<unknown>".as_ptr(),
+                    lineno,
+                    ptr::null(),
+                    ptr::null_mut(),
+                )
+            };
+            if rc < 0 {
+                let err = PyErr::fetch(py);
+                let category = unsafe { Bound::from_borrowed_ptr(py, category) };
+                if err.get_type(py).is(&category) {
+                    let lc = offset_to_line_col(self.input, offset);
+                    return Err(PySyntaxError::new_err((
+                        msg,
+                        ("<unknown>", lc.lineno, lc.col, lc.line_text.to_owned()),
+                    )));
+                }
+                return Err(err);
+            }
+        }
+        Ok(())
     }
 
     #[inline]
@@ -327,48 +386,17 @@ impl<'a, 'py> Builder for PyBuilder<'a, 'py> {
         let lookup = get_unicodedata_lookup_fn(self.py)?;
         match lookup.call1((name,)) {
             Ok(obj) => {
-                let s = obj.cast::<PyString>()?.to_str()?;
-                Ok(s.chars().next())
+                // `lookup` also resolves named sequences, which `\N{...}` rejects.
+                let mut chars = obj.cast::<PyString>()?.to_str()?.chars();
+                Ok(chars.next().filter(|_| chars.next().is_none()))
             }
             Err(err) if err.is_instance_of::<PyKeyError>(self.py) => Ok(None),
             Err(err) => Err(err),
         }
     }
 
-    fn warn(&mut self, kind: WarningKind, offset: usize) -> PyResult<()> {
-        let msg = match kind {
-            WarningKind::InvalidEscape(ch) => format!("invalid escape sequence '\\{ch}'"),
-            WarningKind::InvalidOctalEscape(val) => {
-                format!("invalid octal escape sequence '\\{val:o}'")
-            }
-        };
-        let cmsg = CString::new(msg.as_str())
-            .map_err(|_| PyValueError::new_err("invalid warning message containing NUL"))?;
-        let category = if self.py.version_info() >= (3, 12) {
-            unsafe { ffi::PyExc_SyntaxWarning }
-        } else {
-            unsafe { ffi::PyExc_DeprecationWarning }
-        };
-        let rc = unsafe { ffi::PyErr_WarnEx(category, cmsg.as_ptr(), 1) };
-        if rc < 0 {
-            let err = PyErr::fetch(self.py);
-            let cat_obj = unsafe { Bound::from_borrowed_ptr(self.py, category) };
-            if err.get_type(self.py).is(&cat_obj) {
-                let lc = offset_to_line_col(self.input, offset);
-                return Err(PySyntaxError::new_err((
-                    msg,
-                    ("<unknown>", lc.lineno, lc.col, lc.line_text.to_owned()),
-                )));
-            }
-            Err(err)
-        } else {
-            Ok(())
-        }
-    }
-
-    #[inline]
-    fn is_syntax_like_error(&self, err: &Self::Error) -> bool {
-        err.is_instance_of::<PySyntaxError>(self.py)
+    fn warn(&mut self, kind: WarningKind, offset: usize) {
+        self.warnings.push((kind, offset));
     }
 }
 
@@ -392,7 +420,13 @@ fn literal_eval<'py>(
     let s = py_str.to_str()?;
     let mut builder = PyBuilder::new(py, s);
 
-    match parse(s, &mut builder) {
+    let result = parse(s, &mut builder);
+    // The fallback re-parses the input and issues its own warnings.
+    if !matches!(result, Err(ParseError::NeedsFallback)) {
+        builder.emit_warnings()?;
+    }
+
+    match result {
         Ok(val) => Ok(val),
         Err(ParseError::NeedsFallback) => fallback_ast_literal_eval(py, node_or_string),
         Err(ParseError::Builder(err)) => Err(err),
