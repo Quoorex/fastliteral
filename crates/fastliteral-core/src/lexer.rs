@@ -609,7 +609,6 @@ impl<'a> Lexer<'a> {
                         kind: TokenKind::String(StringPiece {
                             is_bytes,
                             is_raw,
-                            is_triple: true,
                             token_offset,
                             content_start,
                             content_end,
@@ -678,7 +677,6 @@ impl<'a> Lexer<'a> {
                         kind: TokenKind::String(StringPiece {
                             is_bytes,
                             is_raw,
-                            is_triple: false,
                             token_offset,
                             content_start,
                             content_end,

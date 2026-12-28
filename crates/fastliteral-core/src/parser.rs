@@ -4,7 +4,7 @@ use crate::builder::{Builder, WarningKind};
 use crate::error::ParseError;
 use crate::lexer::{Lexer, Token, TokenKind};
 use crate::number::{parse_number, NumericKind};
-use crate::string::{decode_bytes_pieces, decode_str_pieces, StringPiece};
+use crate::string::{decode_pieces, StringPiece};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ExprKind {
@@ -29,8 +29,19 @@ impl ExprKind {
 }
 
 struct ParsedExpr<V> {
+    /// `None` for a bare `set` name and for anything parsed after a deferred error.
     value: Option<V>,
     kind: ExprKind,
+}
+
+impl<V> ParsedExpr<V> {
+    #[inline]
+    fn other(value: Option<V>) -> Self {
+        Self {
+            value,
+            kind: ExprKind::Other,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -50,6 +61,16 @@ struct PendingBinOp<V> {
 struct ExprCtx<V> {
     unary: PendingUnary,
     binop: Option<PendingBinOp<V>>,
+}
+
+impl<V> Default for ExprCtx<V> {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            unary: PendingUnary::None,
+            binop: None,
+        }
+    }
 }
 
 enum Frame<B: Builder> {
@@ -226,6 +247,37 @@ impl<'a, B: Builder> Parser<'a, B> {
         }
     }
 
+    /// Runs a builder step, deferring its error. Does nothing once an error is deferred.
+    #[inline]
+    fn build<T>(&mut self, step: impl FnOnce(&mut B) -> Result<T, B::Error>) -> Option<T> {
+        if self.discarding() {
+            return None;
+        }
+        match step(self.builder) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.record_builder(e);
+                None
+            }
+        }
+    }
+
+    /// Defers a builder error from literal decoding, passing other errors through.
+    #[inline]
+    fn defer_builder_error<T>(
+        &mut self,
+        res: Result<T, ParseError<B::Error>>,
+    ) -> Result<Option<T>, ParseError<B::Error>> {
+        match res {
+            Ok(v) => Ok(Some(v)),
+            Err(ParseError::Builder(e)) => {
+                self.record_builder(e);
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     #[inline]
     fn advance(&mut self) -> Result<Token<'a>, ParseError<B::Error>> {
         let prev = self.cur;
@@ -250,124 +302,66 @@ impl<'a, B: Builder> Parser<'a, B> {
         }
 
         let mut stack: Vec<Frame<B>> = Vec::new();
-        let mut ctx = ExprCtx {
-            unary: PendingUnary::None,
-            binop: None,
-        };
+        let mut ctx = ExprCtx::default();
         let mut top_tuple: Option<Vec<B::Value>> = None;
-        let final_val: Option<B::Value>;
 
-        'parse_operand: loop {
+        let final_val = 'parse_operand: loop {
             ctx.unary = self.scan_unary_chain()?;
 
             let mut operand = match self.cur.kind {
                 TokenKind::LParen => {
                     self.advance()?;
-                    if self.cur.kind == TokenKind::RParen {
-                        self.advance()?;
-                        let val = if !self.discarding() {
-                            match self.builder.tuple(Vec::new()) {
-                                Ok(v) => Some(v),
-                                Err(e) => {
-                                    self.record_builder(e);
-                                    None
-                                }
-                            }
-                        } else {
-                            None
-                        };
-                        ParsedExpr {
-                            value: val,
-                            kind: ExprKind::Other,
+                    match self.cur.kind {
+                        TokenKind::RParen => {
+                            self.advance()?;
+                            ParsedExpr::other(self.build(|b| b.tuple(Vec::new())))
                         }
-                    } else if self.cur.kind == TokenKind::Star {
-                        return Err(ParseError::NeedsFallback);
-                    } else {
-                        let saved = std::mem::replace(
-                            &mut ctx,
-                            ExprCtx {
-                                unary: PendingUnary::None,
-                                binop: None,
-                            },
-                        );
-                        stack.push(Frame::Paren {
-                            ctx: saved,
-                            items: None,
-                        });
-                        continue 'parse_operand;
+                        TokenKind::Star => return Err(ParseError::NeedsFallback),
+                        _ => {
+                            stack.push(Frame::Paren {
+                                ctx: std::mem::take(&mut ctx),
+                                items: None,
+                            });
+                            continue 'parse_operand;
+                        }
                     }
                 }
                 TokenKind::LBracket => {
                     self.advance()?;
-                    if self.cur.kind == TokenKind::RBracket {
-                        self.advance()?;
-                        let val = if !self.discarding() {
-                            match self.builder.list(Vec::new()) {
-                                Ok(v) => Some(v),
-                                Err(e) => {
-                                    self.record_builder(e);
-                                    None
-                                }
-                            }
-                        } else {
-                            None
-                        };
-                        ParsedExpr {
-                            value: val,
-                            kind: ExprKind::Other,
+                    match self.cur.kind {
+                        TokenKind::RBracket => {
+                            self.advance()?;
+                            ParsedExpr::other(self.build(|b| b.list(Vec::new())))
                         }
-                    } else if self.cur.kind == TokenKind::Star {
-                        return Err(ParseError::NeedsFallback);
-                    } else {
-                        let saved = std::mem::replace(
-                            &mut ctx,
-                            ExprCtx {
-                                unary: PendingUnary::None,
-                                binop: None,
-                            },
-                        );
-                        stack.push(Frame::List {
-                            ctx: saved,
-                            items: Vec::with_capacity(8),
-                        });
-                        continue 'parse_operand;
+                        TokenKind::Star => return Err(ParseError::NeedsFallback),
+                        _ => {
+                            stack.push(Frame::List {
+                                ctx: std::mem::take(&mut ctx),
+                                items: Vec::with_capacity(8),
+                            });
+                            continue 'parse_operand;
+                        }
                     }
                 }
                 TokenKind::LBrace => {
                     self.advance()?;
-                    if self.cur.kind == TokenKind::RBrace {
-                        self.advance()?;
-                        let val = if !self.discarding() {
-                            match self
-                                .builder
-                                .begin_dict()
-                                .and_then(|d| self.builder.finish_dict(d))
-                            {
-                                Ok(v) => Some(v),
-                                Err(e) => {
-                                    self.record_builder(e);
-                                    None
-                                }
-                            }
-                        } else {
-                            None
-                        };
-                        ParsedExpr {
-                            value: val,
-                            kind: ExprKind::Other,
+                    match self.cur.kind {
+                        TokenKind::RBrace => {
+                            self.advance()?;
+                            ParsedExpr::other(self.build(|b| {
+                                let dict = b.begin_dict()?;
+                                b.finish_dict(dict)
+                            }))
                         }
-                    } else if matches!(self.cur.kind, TokenKind::Star | TokenKind::DoubleStar) {
-                        return Err(ParseError::NeedsFallback);
-                    } else {
-                        let saved = std::mem::replace(
-                            &mut ctx,
-                            ExprCtx {
-                                unary: PendingUnary::None,
-                                binop: None,
-                            },
-                        );
-                        stack.push(Frame::BraceFirst { ctx: saved });
-                        continue 'parse_operand;
+                        TokenKind::Star | TokenKind::DoubleStar => {
+                            return Err(ParseError::NeedsFallback);
+                        }
+                        _ => {
+                            stack.push(Frame::BraceFirst {
+                                ctx: std::mem::take(&mut ctx),
+                            });
+                            continue 'parse_operand;
+                        }
                     }
                 }
                 TokenKind::Int(raw)
@@ -380,7 +374,9 @@ impl<'a, B: Builder> Parser<'a, B> {
                 _ => self.parse_atomic_primary()?,
             };
 
-            'reduce: loop {
+            // Each iteration completes one operand; closing a container makes that container
+            // the next operand of the enclosing expression.
+            loop {
                 operand = self.apply_postfix_check(operand)?;
 
                 // Allow `(set)` / `((set))` to bubble `BareSetName` out through parens
@@ -394,10 +390,7 @@ impl<'a, B: Builder> Parser<'a, B> {
                 if operand.kind == ExprKind::BareSetName && !preserve_bare_set {
                     self.check_trailing_expr_operator()?;
                     self.record_malformed(self.cur.offset);
-                    operand = ParsedExpr {
-                        value: None,
-                        kind: ExprKind::Other,
-                    };
+                    operand = ParsedExpr::other(None);
                 }
 
                 operand = self.apply_unary(ctx.unary, operand);
@@ -419,255 +412,109 @@ impl<'a, B: Builder> Parser<'a, B> {
 
                 self.check_trailing_expr_operator()?;
 
-                match stack.pop() {
+                // `ctx` is empty again here, so arms that expect another operand can push
+                // their frame and continue without resetting it.
+                let (outer_ctx, value) = match stack.pop() {
                     Some(Frame::Paren {
-                        ctx: saved_ctx,
-                        mut items,
+                        ctx: outer_ctx,
+                        items,
                     }) => {
-                        if matches!(self.cur.kind, TokenKind::Ident("for" | "async")) {
-                            return Err(ParseError::NeedsFallback);
-                        }
-                        if self.cur.kind == TokenKind::Comma {
-                            let vec = items.get_or_insert_with(|| Vec::with_capacity(4));
-                            if !self.discarding() {
-                                if let Some(v) = operand.value {
-                                    vec.push(v);
-                                }
-                            } else {
-                                vec.clear();
+                        self.reject_comprehension()?;
+                        if items.is_none() && self.cur.kind != TokenKind::Comma {
+                            // Plain grouping: keep the operand's kind.
+                            if self.cur.kind != TokenKind::RParen {
+                                return self.syntax_err(self.cur.offset, "invalid syntax");
                             }
                             self.advance()?;
-                            if self.cur.kind == TokenKind::RParen {
-                                self.advance()?;
-                                let val = if !self.discarding() {
-                                    match self.builder.tuple(items.unwrap_or_default()) {
-                                        Ok(v) => Some(v),
-                                        Err(e) => {
-                                            self.record_builder(e);
-                                            None
-                                        }
-                                    }
-                                } else {
-                                    None
-                                };
-                                ctx = saved_ctx;
-                                operand = ParsedExpr {
-                                    value: val,
-                                    kind: ExprKind::Other,
-                                };
-                                continue 'reduce;
-                            }
-                            if self.cur.kind == TokenKind::Star {
-                                return Err(ParseError::NeedsFallback);
-                            }
+                            ctx = outer_ctx;
+                            continue;
+                        }
+                        let mut items = items.unwrap_or_else(|| Vec::with_capacity(4));
+                        self.push_item(&mut items, operand.value);
+                        if !self.end_item(TokenKind::RParen, TokenKind::Star)? {
                             stack.push(Frame::Paren {
-                                ctx: saved_ctx,
-                                items,
+                                ctx: outer_ctx,
+                                items: Some(items),
                             });
-                            ctx = ExprCtx {
-                                unary: PendingUnary::None,
-                                binop: None,
-                            };
                             continue 'parse_operand;
                         }
-
-                        if self.cur.kind != TokenKind::RParen {
-                            return self.syntax_err(self.cur.offset, "invalid syntax");
-                        }
-                        self.advance()?;
-                        ctx = saved_ctx;
-                        operand = if let Some(mut vec) = items {
-                            let val = if !self.discarding() {
-                                if let Some(v) = operand.value {
-                                    vec.push(v);
-                                }
-                                match self.builder.tuple(vec) {
-                                    Ok(v) => Some(v),
-                                    Err(e) => {
-                                        self.record_builder(e);
-                                        None
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            ParsedExpr {
-                                value: val,
-                                kind: ExprKind::Other,
-                            }
-                        } else {
-                            operand
-                        };
-                        continue 'reduce;
+                        (outer_ctx, self.build(|b| b.tuple(items)))
                     }
 
                     Some(Frame::List {
-                        ctx: saved_ctx,
+                        ctx: outer_ctx,
                         mut items,
                     }) => {
-                        if matches!(self.cur.kind, TokenKind::Ident("for" | "async")) {
-                            return Err(ParseError::NeedsFallback);
-                        }
-                        if !self.discarding() {
-                            if let Some(v) = operand.value {
-                                items.push(v);
-                            }
-                        } else {
-                            items.clear();
-                        }
-
-                        if self.cur.kind == TokenKind::Comma {
-                            self.advance()?;
-                            if self.cur.kind == TokenKind::RBracket {
-                                self.advance()?;
-                                let val = if !self.discarding() {
-                                    match self.builder.list(items) {
-                                        Ok(v) => Some(v),
-                                        Err(e) => {
-                                            self.record_builder(e);
-                                            None
-                                        }
-                                    }
-                                } else {
-                                    None
-                                };
-                                ctx = saved_ctx;
-                                operand = ParsedExpr {
-                                    value: val,
-                                    kind: ExprKind::Other,
-                                };
-                                continue 'reduce;
-                            }
-                            if self.cur.kind == TokenKind::Star {
-                                return Err(ParseError::NeedsFallback);
-                            }
+                        self.reject_comprehension()?;
+                        self.push_item(&mut items, operand.value);
+                        if !self.end_item(TokenKind::RBracket, TokenKind::Star)? {
                             stack.push(Frame::List {
-                                ctx: saved_ctx,
+                                ctx: outer_ctx,
                                 items,
                             });
-                            ctx = ExprCtx {
-                                unary: PendingUnary::None,
-                                binop: None,
-                            };
                             continue 'parse_operand;
                         }
-
-                        if self.cur.kind != TokenKind::RBracket {
-                            return self.syntax_err(self.cur.offset, "invalid syntax");
-                        }
-                        self.advance()?;
-                        let val = if !self.discarding() {
-                            match self.builder.list(items) {
-                                Ok(v) => Some(v),
-                                Err(e) => {
-                                    self.record_builder(e);
-                                    None
-                                }
-                            }
-                        } else {
-                            None
-                        };
-                        ctx = saved_ctx;
-                        operand = ParsedExpr {
-                            value: val,
-                            kind: ExprKind::Other,
-                        };
-                        continue 'reduce;
+                        (outer_ctx, self.build(|b| b.list(items)))
                     }
 
-                    Some(Frame::BraceFirst { ctx: saved_ctx }) => {
-                        if matches!(self.cur.kind, TokenKind::Ident("for" | "async")) {
-                            return Err(ParseError::NeedsFallback);
-                        }
+                    Some(Frame::BraceFirst { ctx: outer_ctx }) => {
+                        self.reject_comprehension()?;
                         if self.cur.kind == TokenKind::Colon {
                             self.advance()?;
-                            let dict = if !self.discarding() {
-                                match self.builder.begin_dict() {
-                                    Ok(d) => Some(d),
-                                    Err(e) => {
-                                        self.record_builder(e);
-                                        None
-                                    }
-                                }
-                            } else {
-                                None
-                            };
+                            let dict = self.build(|b| b.begin_dict());
                             stack.push(Frame::DictValue {
-                                ctx: saved_ctx,
+                                ctx: outer_ctx,
                                 dict,
                                 key: operand.value,
                             });
-                            ctx = ExprCtx {
-                                unary: PendingUnary::None,
-                                binop: None,
-                            };
                             continue 'parse_operand;
                         }
-
-                        let mut set = if !self.discarding() {
-                            match self.builder.begin_set() {
-                                Ok(mut s) => {
-                                    if let Some(v) = operand.value {
-                                        if let Err(e) = self.builder.set_add(&mut s, v) {
-                                            self.record_builder(e);
-                                            None
-                                        } else {
-                                            Some(s)
-                                        }
-                                    } else {
-                                        None
-                                    }
-                                }
-                                Err(e) => {
-                                    self.record_builder(e);
-                                    None
-                                }
-                            }
-                        } else {
-                            None
-                        };
-
-                        if self.cur.kind == TokenKind::Comma {
-                            self.advance()?;
-                            if self.cur.kind == TokenKind::RBrace {
-                                self.advance()?;
-                                let val = self.finish_set_opt(set.take());
-                                ctx = saved_ctx;
-                                operand = ParsedExpr {
-                                    value: val,
-                                    kind: ExprKind::Other,
-                                };
-                                continue 'reduce;
-                            }
-                            if self.cur.kind == TokenKind::Star {
-                                return Err(ParseError::NeedsFallback);
-                            }
+                        let set = operand.value.and_then(|item| {
+                            self.build(|b| {
+                                let mut set = b.begin_set()?;
+                                b.set_add(&mut set, item)?;
+                                Ok(set)
+                            })
+                        });
+                        if !self.end_item(TokenKind::RBrace, TokenKind::Star)? {
                             stack.push(Frame::Set {
-                                ctx: saved_ctx,
+                                ctx: outer_ctx,
                                 set,
                             });
-                            ctx = ExprCtx {
-                                unary: PendingUnary::None,
-                                binop: None,
-                            };
                             continue 'parse_operand;
                         }
+                        (
+                            outer_ctx,
+                            set.and_then(|set| self.build(|b| b.finish_set(set))),
+                        )
+                    }
 
-                        if self.cur.kind != TokenKind::RBrace {
-                            return self.syntax_err(self.cur.offset, "invalid syntax");
+                    Some(Frame::Set {
+                        ctx: outer_ctx,
+                        set,
+                    }) => {
+                        self.reject_comprehension()?;
+                        let set = set.zip(operand.value).and_then(|(mut set, item)| {
+                            self.build(|b| {
+                                b.set_add(&mut set, item)?;
+                                Ok(set)
+                            })
+                        });
+                        if !self.end_item(TokenKind::RBrace, TokenKind::Star)? {
+                            stack.push(Frame::Set {
+                                ctx: outer_ctx,
+                                set,
+                            });
+                            continue 'parse_operand;
                         }
-                        self.advance()?;
-                        let val = self.finish_set_opt(set);
-                        ctx = saved_ctx;
-                        operand = ParsedExpr {
-                            value: val,
-                            kind: ExprKind::Other,
-                        };
-                        continue 'reduce;
+                        (
+                            outer_ctx,
+                            set.and_then(|set| self.build(|b| b.finish_set(set))),
+                        )
                     }
 
                     Some(Frame::DictKey {
-                        ctx: saved_ctx,
+                        ctx: outer_ctx,
                         dict,
                     }) => {
                         if self.cur.kind != TokenKind::Colon {
@@ -676,208 +523,73 @@ impl<'a, B: Builder> Parser<'a, B> {
                         }
                         self.advance()?;
                         stack.push(Frame::DictValue {
-                            ctx: saved_ctx,
+                            ctx: outer_ctx,
                             dict,
                             key: operand.value,
                         });
-                        ctx = ExprCtx {
-                            unary: PendingUnary::None,
-                            binop: None,
-                        };
                         continue 'parse_operand;
                     }
 
                     Some(Frame::DictValue {
-                        ctx: saved_ctx,
-                        mut dict,
+                        ctx: outer_ctx,
+                        dict,
                         key,
                     }) => {
-                        if matches!(self.cur.kind, TokenKind::Ident("for" | "async")) {
-                            return Err(ParseError::NeedsFallback);
-                        }
-                        if let (Some(ref mut d), Some(k), Some(v)) = (&mut dict, key, operand.value)
-                        {
-                            if !self.discarding() {
-                                if let Err(e) = self.builder.dict_set_item(d, k, v) {
-                                    self.record_builder(e);
-                                    dict = None;
-                                }
-                            } else {
-                                dict = None;
-                            }
-                        }
-
-                        if self.cur.kind == TokenKind::Comma {
-                            self.advance()?;
-                            if self.cur.kind == TokenKind::RBrace {
-                                self.advance()?;
-                                let val = self.finish_dict_opt(dict);
-                                ctx = saved_ctx;
-                                operand = ParsedExpr {
-                                    value: val,
-                                    kind: ExprKind::Other,
-                                };
-                                continue 'reduce;
-                            }
-                            if self.cur.kind == TokenKind::DoubleStar {
-                                return Err(ParseError::NeedsFallback);
-                            }
+                        self.reject_comprehension()?;
+                        let dict = match (dict, key, operand.value) {
+                            (Some(mut dict), Some(key), Some(val)) => self.build(|b| {
+                                b.dict_set_item(&mut dict, key, val)?;
+                                Ok(dict)
+                            }),
+                            _ => None,
+                        };
+                        if !self.end_item(TokenKind::RBrace, TokenKind::DoubleStar)? {
                             stack.push(Frame::DictKey {
-                                ctx: saved_ctx,
+                                ctx: outer_ctx,
                                 dict,
                             });
-                            ctx = ExprCtx {
-                                unary: PendingUnary::None,
-                                binop: None,
-                            };
                             continue 'parse_operand;
                         }
-
-                        if self.cur.kind != TokenKind::RBrace {
-                            return self.syntax_err(self.cur.offset, "invalid syntax");
-                        }
-                        self.advance()?;
-                        let val = self.finish_dict_opt(dict);
-                        ctx = saved_ctx;
-                        operand = ParsedExpr {
-                            value: val,
-                            kind: ExprKind::Other,
-                        };
-                        continue 'reduce;
-                    }
-
-                    Some(Frame::Set {
-                        ctx: saved_ctx,
-                        mut set,
-                    }) => {
-                        if self.cur.kind == TokenKind::Colon {
-                            return self.syntax_err(self.cur.offset, "invalid syntax");
-                        }
-                        if matches!(self.cur.kind, TokenKind::Ident("for" | "async")) {
-                            return Err(ParseError::NeedsFallback);
-                        }
-                        if let (Some(ref mut s), Some(v)) = (&mut set, operand.value) {
-                            if !self.discarding() {
-                                if let Err(e) = self.builder.set_add(s, v) {
-                                    self.record_builder(e);
-                                    set = None;
-                                }
-                            } else {
-                                set = None;
-                            }
-                        }
-
-                        if self.cur.kind == TokenKind::Comma {
-                            self.advance()?;
-                            if self.cur.kind == TokenKind::RBrace {
-                                self.advance()?;
-                                let val = self.finish_set_opt(set);
-                                ctx = saved_ctx;
-                                operand = ParsedExpr {
-                                    value: val,
-                                    kind: ExprKind::Other,
-                                };
-                                continue 'reduce;
-                            }
-                            if self.cur.kind == TokenKind::Star {
-                                return Err(ParseError::NeedsFallback);
-                            }
-                            stack.push(Frame::Set {
-                                ctx: saved_ctx,
-                                set,
-                            });
-                            ctx = ExprCtx {
-                                unary: PendingUnary::None,
-                                binop: None,
-                            };
-                            continue 'parse_operand;
-                        }
-
-                        if self.cur.kind != TokenKind::RBrace {
-                            return self.syntax_err(self.cur.offset, "invalid syntax");
-                        }
-                        self.advance()?;
-                        let val = self.finish_set_opt(set);
-                        ctx = saved_ctx;
-                        operand = ParsedExpr {
-                            value: val,
-                            kind: ExprKind::Other,
-                        };
-                        continue 'reduce;
+                        (
+                            outer_ctx,
+                            dict.and_then(|dict| self.build(|b| b.finish_dict(dict))),
+                        )
                     }
 
                     None => {
-                        if self.cur.kind == TokenKind::Comma {
-                            let vec = top_tuple.get_or_insert_with(|| Vec::with_capacity(4));
-                            if !self.discarding() {
-                                if let Some(v) = operand.value {
-                                    vec.push(v);
-                                }
-                            } else {
-                                vec.clear();
-                            }
-                            self.advance()?;
-                            if matches!(self.cur.kind, TokenKind::Newline | TokenKind::Eof) {
-                                final_val = if !self.discarding() {
-                                    let items = top_tuple.take().unwrap_or_default();
-                                    match self.builder.tuple(items) {
-                                        Ok(v) => Some(v),
-                                        Err(e) => {
-                                            self.record_builder(e);
-                                            None
-                                        }
-                                    }
-                                } else {
-                                    None
-                                };
-                                break 'parse_operand;
-                            }
-                            if self.cur.kind == TokenKind::Star {
-                                return Err(ParseError::NeedsFallback);
-                            }
-                            ctx = ExprCtx {
-                                unary: PendingUnary::None,
-                                binop: None,
-                            };
-                            continue 'parse_operand;
+                        let has_comma = self.cur.kind == TokenKind::Comma;
+                        if !has_comma && top_tuple.is_none() {
+                            break 'parse_operand operand.value;
                         }
-
-                        final_val = if let Some(mut vec) = top_tuple.take() {
-                            if !self.discarding() {
-                                if let Some(v) = operand.value {
-                                    vec.push(v);
+                        let mut items = top_tuple.take().unwrap_or_else(|| Vec::with_capacity(4));
+                        self.push_item(&mut items, operand.value);
+                        if has_comma {
+                            self.advance()?;
+                            match self.cur.kind {
+                                TokenKind::Newline | TokenKind::Eof => {}
+                                TokenKind::Star => return Err(ParseError::NeedsFallback),
+                                _ => {
+                                    top_tuple = Some(items);
+                                    continue 'parse_operand;
                                 }
-                                match self.builder.tuple(vec) {
-                                    Ok(v) => Some(v),
-                                    Err(e) => {
-                                        self.record_builder(e);
-                                        None
-                                    }
-                                }
-                            } else {
-                                None
                             }
-                        } else {
-                            operand.value
-                        };
-                        break 'parse_operand;
+                        }
+                        break 'parse_operand self.build(|b| b.tuple(items));
                     }
-                }
+                };
+
+                ctx = outer_ctx;
+                operand = ParsedExpr::other(value);
             }
-        }
+        };
 
         while self.cur.kind == TokenKind::Newline {
             self.advance()?;
         }
 
         if self.cur.kind != TokenKind::Eof {
-            return match self.cur.kind {
-                TokenKind::Ident(kw) if is_expr_keyword(kw) => Err(ParseError::NeedsFallback),
-                TokenKind::ExprOp | TokenKind::Star | TokenKind::DoubleStar => {
-                    Err(ParseError::NeedsFallback)
-                }
-                _ => self.syntax_err(self.cur.offset, "invalid syntax"),
-            };
+            self.check_trailing_expr_operator()?;
+            return self.syntax_err(self.cur.offset, "invalid syntax");
         }
 
         match self.deferred {
@@ -885,6 +597,48 @@ impl<'a, B: Builder> Parser<'a, B> {
             DeferredError::Malformed(offset) => Err(ParseError::Malformed { offset }),
             DeferredError::Builder(err) => Err(ParseError::Builder(err)),
         }
+    }
+
+    #[inline]
+    fn reject_comprehension(&self) -> Result<(), ParseError<B::Error>> {
+        if matches!(self.cur.kind, TokenKind::Ident("for" | "async")) {
+            return Err(ParseError::NeedsFallback);
+        }
+        Ok(())
+    }
+
+    /// Appends a container item, or frees the collected ones once an error is deferred.
+    #[inline]
+    fn push_item(&self, items: &mut Vec<B::Value>, value: Option<B::Value>) {
+        if self.discarding() {
+            items.clear();
+        } else {
+            items.extend(value);
+        }
+    }
+
+    /// Consumes the separator after a container item: a comma, the `close` token, or both.
+    /// Returns `true` if the container ended. `unpack` is the unpacking operator that may
+    /// start the next item.
+    #[inline]
+    fn end_item(
+        &mut self,
+        close: TokenKind<'a>,
+        unpack: TokenKind<'a>,
+    ) -> Result<bool, ParseError<B::Error>> {
+        if self.cur.kind == TokenKind::Comma {
+            self.advance()?;
+            if self.cur.kind == unpack {
+                return Err(ParseError::NeedsFallback);
+            }
+            if self.cur.kind != close {
+                return Ok(false);
+            }
+        } else if self.cur.kind != close {
+            return self.syntax_err(self.cur.offset, "invalid syntax");
+        }
+        self.advance()?;
+        Ok(true)
     }
 
     fn scan_unary_chain(&mut self) -> Result<PendingUnary, ParseError<B::Error>> {
@@ -920,97 +674,40 @@ impl<'a, B: Builder> Parser<'a, B> {
             PendingUnary::Minus(off) => (true, off),
             PendingUnary::InvalidChain(off) => {
                 self.record_malformed(off);
-                return ParsedExpr {
-                    value: None,
-                    kind: ExprKind::Other,
-                };
+                return ParsedExpr::other(None);
             }
         };
 
         if self.discarding() {
-            return ParsedExpr {
-                value: None,
-                kind: ExprKind::Other,
-            };
+            return ParsedExpr::other(None);
         }
 
         match expr.kind {
-            ExprKind::UnsignedInt { f64_hint } => {
-                if is_minus {
-                    let v = expr.value.expect("unsigned int has value");
-                    match self.builder.neg_int(v) {
-                        Ok(neg_v) => ParsedExpr {
-                            value: Some(neg_v),
-                            kind: ExprKind::SignedInt {
-                                f64_hint: f64_hint.map(|x| -x),
-                            },
-                        },
-                        Err(e) => {
-                            self.record_builder(e);
-                            ParsedExpr {
-                                value: None,
-                                kind: ExprKind::Other,
-                            }
-                        }
-                    }
-                } else {
-                    ParsedExpr {
-                        value: expr.value,
-                        kind: ExprKind::SignedInt { f64_hint },
-                    }
-                }
+            ExprKind::UnsignedInt { f64_hint } if is_minus => ParsedExpr {
+                value: expr.value.and_then(|v| self.build(|b| b.neg_int(v))),
+                kind: ExprKind::SignedInt {
+                    f64_hint: f64_hint.map(|x| -x),
+                },
+            },
+            ExprKind::UnsignedInt { f64_hint } => ParsedExpr {
+                value: expr.value,
+                kind: ExprKind::SignedInt { f64_hint },
+            },
+            ExprKind::UnsignedFloat(f) if is_minus => ParsedExpr {
+                value: self.build(|b| b.float(-f)),
+                kind: ExprKind::SignedFloat(-f),
+            },
+            ExprKind::UnsignedFloat(f) => ParsedExpr {
+                value: expr.value,
+                kind: ExprKind::SignedFloat(f),
+            },
+            ExprKind::UnsignedComplex(imag) if is_minus => {
+                ParsedExpr::other(self.build(|b| b.complex(-0.0, -imag)))
             }
-            ExprKind::UnsignedFloat(f) => {
-                if is_minus {
-                    let neg_f = -f;
-                    match self.builder.float(neg_f) {
-                        Ok(v) => ParsedExpr {
-                            value: Some(v),
-                            kind: ExprKind::SignedFloat(neg_f),
-                        },
-                        Err(e) => {
-                            self.record_builder(e);
-                            ParsedExpr {
-                                value: None,
-                                kind: ExprKind::Other,
-                            }
-                        }
-                    }
-                } else {
-                    ParsedExpr {
-                        value: expr.value,
-                        kind: ExprKind::SignedFloat(f),
-                    }
-                }
-            }
-            ExprKind::UnsignedComplex(imag) => {
-                if is_minus {
-                    match self.builder.complex(-0.0, -imag) {
-                        Ok(v) => ParsedExpr {
-                            value: Some(v),
-                            kind: ExprKind::Other,
-                        },
-                        Err(e) => {
-                            self.record_builder(e);
-                            ParsedExpr {
-                                value: None,
-                                kind: ExprKind::Other,
-                            }
-                        }
-                    }
-                } else {
-                    ParsedExpr {
-                        value: expr.value,
-                        kind: ExprKind::Other,
-                    }
-                }
-            }
+            ExprKind::UnsignedComplex(_) => ParsedExpr::other(expr.value),
             _ => {
                 self.record_malformed(op_offset);
-                ParsedExpr {
-                    value: None,
-                    kind: ExprKind::Other,
-                }
+                ParsedExpr::other(None)
             }
         }
     }
@@ -1021,39 +718,18 @@ impl<'a, B: Builder> Parser<'a, B> {
         rhs: ParsedExpr<B::Value>,
     ) -> ParsedExpr<B::Value> {
         if self.discarding() {
-            return ParsedExpr {
-                value: None,
-                kind: ExprKind::Other,
-            };
+            return ParsedExpr::other(None);
         }
 
-        if let (Some(real_f64_hint), ExprKind::UnsignedComplex(imag)) =
-            (pending.lhs.kind.is_real_num(), rhs.kind)
+        if let (Some(real_f64_hint), Some(real_val), ExprKind::UnsignedComplex(imag)) =
+            (pending.lhs.kind.is_real_num(), &pending.lhs.value, rhs.kind)
         {
-            let real_val = pending.lhs.value.as_ref().expect("lhs value present");
-            match self
-                .builder
-                .combine_complex(real_val, real_f64_hint, imag, pending.subtract)
-            {
-                Ok(combined) => ParsedExpr {
-                    value: Some(combined),
-                    kind: ExprKind::Other,
-                },
-                Err(e) => {
-                    self.record_builder(e);
-                    ParsedExpr {
-                        value: None,
-                        kind: ExprKind::Other,
-                    }
-                }
-            }
-        } else {
-            self.record_malformed(pending.op_offset);
-            ParsedExpr {
-                value: None,
-                kind: ExprKind::Other,
-            }
+            return ParsedExpr::other(
+                self.build(|b| b.combine_complex(real_val, real_f64_hint, imag, pending.subtract)),
+            );
         }
+        self.record_malformed(pending.op_offset);
+        ParsedExpr::other(None)
     }
 
     fn apply_postfix_check(
@@ -1062,33 +738,15 @@ impl<'a, B: Builder> Parser<'a, B> {
     ) -> Result<ParsedExpr<B::Value>, ParseError<B::Error>> {
         loop {
             match self.cur.kind {
-                TokenKind::LParen => {
-                    if expr.kind == ExprKind::BareSetName {
-                        self.advance()?;
-                        if self.cur.kind == TokenKind::RParen {
-                            self.advance()?;
-                            let val = if !self.discarding() {
-                                match self.builder.empty_set() {
-                                    Ok(v) => Some(v),
-                                    Err(e) => {
-                                        self.record_builder(e);
-                                        None
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            expr = ParsedExpr {
-                                value: val,
-                                kind: ExprKind::Other,
-                            };
-                            continue;
-                        }
+                TokenKind::LParen if expr.kind == ExprKind::BareSetName => {
+                    self.advance()?;
+                    if self.cur.kind != TokenKind::RParen {
                         return Err(ParseError::NeedsFallback);
                     }
-                    return Err(ParseError::NeedsFallback);
+                    self.advance()?;
+                    expr = ParsedExpr::other(self.build(|b| b.empty_set()));
                 }
-                TokenKind::LBracket => return Err(ParseError::NeedsFallback),
+                TokenKind::LParen | TokenKind::LBracket => return Err(ParseError::NeedsFallback),
                 TokenKind::Dot => {
                     self.advance()?;
                     match self.cur.kind {
@@ -1114,36 +772,6 @@ impl<'a, B: Builder> Parser<'a, B> {
         }
     }
 
-    #[inline]
-    fn finish_dict_opt(&mut self, dict: Option<B::DictBuilder>) -> Option<B::Value> {
-        let d = dict?;
-        if self.discarding() {
-            return None;
-        }
-        match self.builder.finish_dict(d) {
-            Ok(v) => Some(v),
-            Err(e) => {
-                self.record_builder(e);
-                None
-            }
-        }
-    }
-
-    #[inline]
-    fn finish_set_opt(&mut self, set: Option<B::SetBuilder>) -> Option<B::Value> {
-        let s = set?;
-        if self.discarding() {
-            return None;
-        }
-        match self.builder.finish_set(s) {
-            Ok(v) => Some(v),
-            Err(e) => {
-                self.record_builder(e);
-                None
-            }
-        }
-    }
-
     fn build_number(
         &mut self,
         raw: &str,
@@ -1151,38 +779,23 @@ impl<'a, B: Builder> Parser<'a, B> {
         negative_int: bool,
     ) -> Result<ParsedExpr<B::Value>, ParseError<B::Error>> {
         if self.discarding() {
-            let mut discard = DiscardBuilder(self.builder);
-            match parse_number(raw, offset, negative_int, &mut discard) {
-                Ok(_) => {}
-                Err(ParseError::Builder(e)) => self.record_builder(e),
-                Err(e) => return Err(e),
-            }
-            return Ok(ParsedExpr {
-                value: None,
-                kind: ExprKind::Other,
-            });
+            let res = parse_number(raw, offset, negative_int, &mut DiscardBuilder(self.builder));
+            self.defer_builder_error(res)?;
+            return Ok(ParsedExpr::other(None));
         }
-        match parse_number(raw, offset, negative_int, self.builder) {
-            Ok((val, nkind)) => Ok(ParsedExpr {
-                value: Some(val),
-                kind: match nkind {
-                    NumericKind::Int { f64_hint } if negative_int => {
-                        ExprKind::SignedInt { f64_hint }
-                    }
-                    NumericKind::Int { f64_hint } => ExprKind::UnsignedInt { f64_hint },
-                    NumericKind::Float(f) => ExprKind::UnsignedFloat(f),
-                    NumericKind::Imag(im) => ExprKind::UnsignedComplex(im),
-                },
-            }),
-            Err(ParseError::Builder(e)) => {
-                self.record_builder(e);
-                Ok(ParsedExpr {
-                    value: None,
-                    kind: ExprKind::Other,
-                })
-            }
-            Err(e) => Err(e),
-        }
+        let res = parse_number(raw, offset, negative_int, self.builder);
+        let Some((val, nkind)) = self.defer_builder_error(res)? else {
+            return Ok(ParsedExpr::other(None));
+        };
+        Ok(ParsedExpr {
+            value: Some(val),
+            kind: match nkind {
+                NumericKind::Int { f64_hint } if negative_int => ExprKind::SignedInt { f64_hint },
+                NumericKind::Int { f64_hint } => ExprKind::UnsignedInt { f64_hint },
+                NumericKind::Float(f) => ExprKind::UnsignedFloat(f),
+                NumericKind::Imag(im) => ExprKind::UnsignedComplex(im),
+            },
+        })
     }
 
     fn parse_atomic_primary(&mut self) -> Result<ParsedExpr<B::Value>, ParseError<B::Error>> {
@@ -1194,75 +807,19 @@ impl<'a, B: Builder> Parser<'a, B> {
             }
             TokenKind::True => {
                 self.advance()?;
-                let val = if !self.discarding() {
-                    match self.builder.bool(true) {
-                        Ok(v) => Some(v),
-                        Err(e) => {
-                            self.record_builder(e);
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                Ok(ParsedExpr {
-                    value: val,
-                    kind: ExprKind::Other,
-                })
+                Ok(ParsedExpr::other(self.build(|b| b.bool(true))))
             }
             TokenKind::False => {
                 self.advance()?;
-                let val = if !self.discarding() {
-                    match self.builder.bool(false) {
-                        Ok(v) => Some(v),
-                        Err(e) => {
-                            self.record_builder(e);
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                Ok(ParsedExpr {
-                    value: val,
-                    kind: ExprKind::Other,
-                })
+                Ok(ParsedExpr::other(self.build(|b| b.bool(false))))
             }
             TokenKind::None => {
                 self.advance()?;
-                let val = if !self.discarding() {
-                    match self.builder.none() {
-                        Ok(v) => Some(v),
-                        Err(e) => {
-                            self.record_builder(e);
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                Ok(ParsedExpr {
-                    value: val,
-                    kind: ExprKind::Other,
-                })
+                Ok(ParsedExpr::other(self.build(|b| b.none())))
             }
             TokenKind::Ellipsis => {
                 self.advance()?;
-                let val = if !self.discarding() {
-                    match self.builder.ellipsis() {
-                        Ok(v) => Some(v),
-                        Err(e) => {
-                            self.record_builder(e);
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                Ok(ParsedExpr {
-                    value: val,
-                    kind: ExprKind::Other,
-                })
+                Ok(ParsedExpr::other(self.build(|b| b.ellipsis())))
             }
             TokenKind::String(first_piece) => self.parse_string_sequence(first_piece),
             TokenKind::Set => {
@@ -1293,10 +850,7 @@ impl<'a, B: Builder> Parser<'a, B> {
                 }
                 self.check_trailing_expr_operator()?;
                 self.record_malformed(tok.offset);
-                Ok(ParsedExpr {
-                    value: None,
-                    kind: ExprKind::Other,
-                })
+                Ok(ParsedExpr::other(None))
             }
             _ => self.syntax_err(tok.offset, "invalid syntax"),
         }
@@ -1308,51 +862,16 @@ impl<'a, B: Builder> Parser<'a, B> {
     ) -> Result<ParsedExpr<B::Value>, ParseError<B::Error>> {
         self.advance()?;
 
+        // Avoid the `Vec` for the common case of a single literal.
         if !matches!(self.cur.kind, TokenKind::String(_) | TokenKind::FString) {
-            if self.discarding() {
-                let mut discard = DiscardBuilder(self.builder);
-                let res = if first_piece.is_bytes {
-                    decode_bytes_pieces(self.input, &[first_piece], &mut discard)
-                } else {
-                    decode_str_pieces(self.input, &[first_piece], &mut discard)
-                };
-                match res {
-                    Ok(()) => {}
-                    Err(ParseError::Builder(e)) => self.record_builder(e),
-                    Err(e) => return Err(e),
-                }
-                return Ok(ParsedExpr {
-                    value: None,
-                    kind: ExprKind::Other,
-                });
-            }
-            let res = if first_piece.is_bytes {
-                decode_bytes_pieces(self.input, &[first_piece], self.builder)
-            } else {
-                decode_str_pieces(self.input, &[first_piece], self.builder)
-            };
-            return match res {
-                Ok(val) => Ok(ParsedExpr {
-                    value: Some(val),
-                    kind: ExprKind::Other,
-                }),
-                Err(ParseError::Builder(e)) => {
-                    self.record_builder(e);
-                    Ok(ParsedExpr {
-                        value: None,
-                        kind: ExprKind::Other,
-                    })
-                }
-                Err(e) => Err(e),
-            };
+            return self.build_string(&[first_piece]);
         }
 
         let mut pieces = Vec::with_capacity(4);
         pieces.push(first_piece);
-        let expect_bytes = first_piece.is_bytes;
 
         while let TokenKind::String(piece) = self.cur.kind {
-            if piece.is_bytes != expect_bytes {
+            if piece.is_bytes != first_piece.is_bytes {
                 return self
                     .syntax_err(piece.token_offset, "cannot mix bytes and nonbytes literals");
             }
@@ -1364,43 +883,20 @@ impl<'a, B: Builder> Parser<'a, B> {
             return Err(ParseError::NeedsFallback);
         }
 
-        if self.discarding() {
-            let mut discard = DiscardBuilder(self.builder);
-            let res = if expect_bytes {
-                decode_bytes_pieces(self.input, &pieces, &mut discard)
-            } else {
-                decode_str_pieces(self.input, &pieces, &mut discard)
-            };
-            match res {
-                Ok(()) => {}
-                Err(ParseError::Builder(e)) => self.record_builder(e),
-                Err(e) => return Err(e),
-            }
-            return Ok(ParsedExpr {
-                value: None,
-                kind: ExprKind::Other,
-            });
-        }
+        self.build_string(&pieces)
+    }
 
-        let res = if expect_bytes {
-            decode_bytes_pieces(self.input, &pieces, self.builder)
-        } else {
-            decode_str_pieces(self.input, &pieces, self.builder)
-        };
-        match res {
-            Ok(val) => Ok(ParsedExpr {
-                value: Some(val),
-                kind: ExprKind::Other,
-            }),
-            Err(ParseError::Builder(e)) => {
-                self.record_builder(e);
-                Ok(ParsedExpr {
-                    value: None,
-                    kind: ExprKind::Other,
-                })
-            }
-            Err(e) => Err(e),
+    fn build_string(
+        &mut self,
+        pieces: &[StringPiece],
+    ) -> Result<ParsedExpr<B::Value>, ParseError<B::Error>> {
+        if self.discarding() {
+            let res = decode_pieces(self.input, pieces, &mut DiscardBuilder(self.builder));
+            self.defer_builder_error(res)?;
+            return Ok(ParsedExpr::other(None));
         }
+        let res = decode_pieces(self.input, pieces, self.builder);
+        Ok(ParsedExpr::other(self.defer_builder_error(res)?))
     }
 }
 

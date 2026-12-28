@@ -8,7 +8,6 @@ use crate::error::ParseError;
 pub(crate) struct StringPiece {
     pub is_bytes: bool,
     pub is_raw: bool,
-    pub is_triple: bool,
     /// Byte offset of the opening token (for error/warning positions).
     pub token_offset: usize,
     /// Start byte offset of raw content (right after opening quote).
@@ -19,8 +18,22 @@ pub(crate) struct StringPiece {
     pub needs_decode: bool,
 }
 
+/// Decodes implicitly concatenated literals, which must be all `str` or all `bytes`.
+#[inline]
+pub(crate) fn decode_pieces<B: Builder>(
+    input: &str,
+    pieces: &[StringPiece],
+    builder: &mut B,
+) -> Result<B::Value, ParseError<B::Error>> {
+    if pieces[0].is_bytes {
+        decode_bytes_pieces(input, pieces, builder)
+    } else {
+        decode_str_pieces(input, pieces, builder)
+    }
+}
+
 /// Decodes one or more implicitly concatenated string literals (`'a' "b"`) and builds via `B`.
-pub(crate) fn decode_str_pieces<B: Builder>(
+fn decode_str_pieces<B: Builder>(
     input: &str,
     pieces: &[StringPiece],
     builder: &mut B,
@@ -259,7 +272,7 @@ pub(crate) fn decode_str_pieces<B: Builder>(
 }
 
 /// Decodes one or more implicitly concatenated bytes literals (`b'a' b"b"`) and builds via `B`.
-pub(crate) fn decode_bytes_pieces<B: Builder>(
+fn decode_bytes_pieces<B: Builder>(
     input: &str,
     pieces: &[StringPiece],
     builder: &mut B,
